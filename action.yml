@@ -1,0 +1,86 @@
+name: 'Secret Scanner'
+description: 'Scan pull requests for hardcoded secrets before they reach production.'
+author: 'Kryptorious Quantum Biosciences, Inc.'
+branding:
+  icon: 'shield'
+  color: 'red'
+
+inputs:
+  github-token:
+    description: 'GitHub token for PR comments'
+    required: true
+  fail-on-secret:
+    description: 'Fail workflow if secrets found'
+    required: false
+    default: 'true'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Scan for secrets
+      shell: bash
+      run: |
+        echo "Scanning for hardcoded secrets..."
+        
+        if [ "${{ github.event_name }}" = "pull_request" ]; then
+          FILES=$(git diff --name-only "origin/${{ github.base_ref }}" 2>/dev/null || git diff --name-only HEAD~1 2>/dev/null || echo "")
+        else
+          FILES=$(git diff --name-only HEAD~1 2>/dev/null || echo "")
+        fi
+
+        if [ -z "$FILES" ]; then
+          echo "No changed files to scan"
+          exit 0
+        fi
+
+        FOUND=0
+
+        for FILE in $FILES; do
+          [ ! -f "$FILE" ] && continue
+          if file "$FILE" 2>/dev/null | grep -q "binary"; then continue; fi
+
+          # AWS keys
+          if grep -qnE "AKIA[0-9A-Z]{16}" "$FILE" 2>/dev/null; then
+            echo "  AWS key in $FILE"
+            FOUND=$((FOUND + 1))
+          fi
+          # GitHub tokens
+          if grep -qnE "ghp_[A-Za-z0-9]{36}" "$FILE" 2>/dev/null; then
+            echo "  GitHub token in $FILE"
+            FOUND=$((FOUND + 1))
+          fi
+          # OpenAI/Stripe keys
+          if grep -qnE "sk-[A-Za-z0-9]{32,48}" "$FILE" 2>/dev/null; then
+            echo "  API key in $FILE"
+            FOUND=$((FOUND + 1))
+          fi
+          # Private keys
+          if grep -qnE "BEGIN.*PRIVATE KEY" "$FILE" 2>/dev/null; then
+            echo "  Private key in $FILE"
+            FOUND=$((FOUND + 1))
+          fi
+          # Generic password/token assignments
+          if grep -qnE "(?i)(password|secret|token|api_key)\s*[:=]\s*['\"][^'\"]{8,}['\"]" "$FILE" 2>/dev/null; then
+            echo "  Potential secret in $FILE"
+            FOUND=$((FOUND + 1))
+          fi
+        done
+
+        if [ "$FOUND" -gt 0 ]; then
+          echo ""
+          echo "Found $FOUND potential secrets"
+          if [ "${{ inputs.fail-on-secret }}" = "true" ]; then
+            echo "Failing build"
+            exit 1
+          fi
+        else
+          echo "No secrets detected"
+        fi
+
+    - name: Summary
+      shell: bash
+      run: |
+        echo ""
+        echo "Secret Scanner complete"
+        echo "Premium: Custom patterns, audit trail, Slack alerts"
+        echo "https://kryptorious.gumroad.com/l/jbvet"
